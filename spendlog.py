@@ -17,6 +17,7 @@ Data lives in spendlog.json next to this file (or SPENDLOG_FILE).
 """
 import argparse
 import json
+import math
 import os
 import sys
 from datetime import date
@@ -42,8 +43,15 @@ def save(path: str, data: dict) -> None:
 
 
 def add_expense(data: dict, amount: float, category: str, note: str = "", when: str = "") -> dict:
-    if amount <= 0:
-        raise ValueError("amount must be positive")
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("amount must be a positive number")
+    if not category.strip():
+        raise ValueError("category must not be empty")
+    if when:
+        try:
+            date.fromisoformat(when)
+        except ValueError:
+            raise ValueError("date must be YYYY-MM-DD") from None
     entry = {
         "date": when or date.today().isoformat(),
         "amount": round(amount, 2),
@@ -134,8 +142,11 @@ def main(argv=None) -> int:
             print(f"budget {row['category']}: ${row['spent']:.2f} / ${row['budget']:.2f} "
                   f"(${abs(row['remaining']):.2f} {flag})")
     elif args.command == "budget":
-        if args.amount <= 0:
-            print("error: amount must be positive", file=sys.stderr)
+        if not math.isfinite(args.amount) or args.amount <= 0:
+            print("error: amount must be a positive number", file=sys.stderr)
+            return 2
+        if not args.category.strip():
+            print("error: category must not be empty", file=sys.stderr)
             return 2
         data.setdefault("budgets", {})[args.category.strip().lower()] = round(args.amount, 2)
         save(path, data)
