@@ -1,5 +1,6 @@
 """Tests for spendlog — run: python -m unittest -v"""
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -25,6 +26,22 @@ class TestAddExpense(unittest.TestCase):
         for bad in (0, -3.5):
             with self.assertRaises(ValueError):
                 spendlog.add_expense(self.data, bad, "food", "", "2026-11-16")
+
+
+    def test_rejects_nan_and_inf_amounts(self):
+        # float("nan")/float("inf") slip past a plain `amount <= 0` check
+        # and would be written into the JSON file as invalid NaN/Infinity.
+        for bad in (math.nan, math.inf, -math.inf):
+            with self.assertRaises(ValueError):
+                spendlog.add_expense(self.data, bad, "food", "", "2026-11-16")
+        self.assertEqual(self.data["expenses"], [])
+
+    def test_rejects_empty_category_and_bad_date(self):
+        with self.assertRaises(ValueError):
+            spendlog.add_expense(self.data, 5, "   ", "", "2026-11-16")
+        for bad_date in ("2026-13-01", "16.11.2026", "yesterday"):
+            with self.assertRaises(ValueError):
+                spendlog.add_expense(self.data, 5, "food", "", bad_date)
 
 
 class TestMonthTotals(unittest.TestCase):
