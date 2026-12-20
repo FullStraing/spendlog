@@ -4,6 +4,7 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import spendlog
 
@@ -103,6 +104,65 @@ class TestPersistence(unittest.TestCase):
             self.assertTrue(os.path.exists(path))
             with open(path, encoding="utf-8") as f:
                 json.load(f)  # valid JSON
+
+    def test_corrupt_file_is_a_clean_error_and_left_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{oops")
+            with self.assertRaises(ValueError):
+                spendlog.load(path)
+            os.environ["SPENDLOG_FILE"] = path
+            try:
+                # No traceback, and add must not overwrite the corrupt file.
+                self.assertEqual(spendlog.main(["list"]), 2)
+                self.assertEqual(spendlog.main(["add", "5", "food"]), 2)
+            finally:
+                del os.environ["SPENDLOG_FILE"]
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "{oops")
+
+    def test_wrong_shape_is_rejected_not_a_traceback(self):
+        bad_payloads = [
+            "[]",
+            '{"expenses": {}}',
+            '{"expenses": [{"date": "2026-11-01", "category": "food"}]}',
+            '{"expenses": [{"date": "2026-11-01", "amount": "5", "category": "food"}]}',
+            '{"expenses": [{"date": "20261101", "amount": 5, "category": "food"}]}',
+            '{"expenses": [{"date": "2026-11-01", "amount": NaN, "category": "food"}]}',
+            '{"budgets": {"food": "200"}}',
+            '{"expenses": [{"date": "2026-11-01", "amount": -5, "category": "food"}]}',
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.json")
+            for payload in bad_payloads:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                with self.assertRaises(ValueError, msg=payload):
+                    spendlog.load(path)
+
+    def test_hand_edited_entry_is_normalised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('{"expenses": [{"date": "2026-11-01", "amount": 5,'
+                        ' "category": " Food "}], "budgets": {"food": 200}}')
+            data = spendlog.load(path)
+            self.assertEqual(data["expenses"][0]["category"], "food")
+            self.assertEqual(data["expenses"][0]["note"], "")
+            self.assertEqual(spendlog.budget_status(data, "2026-11")[0]["spent"], 5)
+
+    def test_save_is_atomic_and_leaves_no_temp_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.json")
+            spendlog.save(path, {"expenses": [], "budgets": {}})
+            self.assertFalse(os.path.exists(path + ".tmp"))
+            # A crash while writing must keep the previous file intact.
+            with mock.patch.object(spendlog.json, "dump", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    spendlog.save(path, {"expenses": [{"x": 1}], "budgets": {}})
+            self.assertEqual(spendlog.load(path), {"expenses": [], "budgets": {}})
+            self.assertFalse(os.path.exists(path + ".tmp"))
 
 
 class TestCLI(unittest.TestCase):

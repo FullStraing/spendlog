@@ -29,19 +29,6 @@ def data_file() -> str:
     return os.environ.get("SPENDLOG_FILE", DEFAULT_FILE)
 
 
-def load(path: str) -> dict:
-    if not os.path.exists(path):
-        return {"expenses": [], "budgets": {}}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save(path: str, data: dict) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-
-
 def _parse_date(value: str) -> date:
     """Strict YYYY-MM-DD only.
 
@@ -72,6 +59,82 @@ def _parse_month(value: str) -> str:
     if f"{parsed.year:04d}-{parsed.month:02d}" != value:
         raise ValueError("month must be YYYY-MM")
     return value
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _validate(data, path: str) -> dict:
+    """Check the shape load() promises the rest of the tool.
+
+    The README invites editing spendlog.json by hand, so a typo there
+    must produce one clear error, not a traceback from list/month —
+    and never a silent overwrite of the only copy of the data.
+    """
+    def fail(reason: str):
+        raise ValueError(f"{path}: {reason}; fix or move it aside, refusing to overwrite it")
+
+    if not isinstance(data, dict):
+        fail("top level must be a JSON object")
+    expenses = data.get("expenses", [])
+    if not isinstance(expenses, list):
+        fail('"expenses" must be a list')
+    for i, entry in enumerate(expenses, 1):
+        if not isinstance(entry, dict):
+            fail(f"expense #{i} must be an object")
+        try:
+            _parse_date(entry.get("date"))
+        except ValueError:
+            fail(f"expense #{i} has no valid YYYY-MM-DD date")
+        if not _is_number(entry.get("amount")) or entry["amount"] <= 0:
+            fail(f"expense #{i} amount must be a positive number")
+        if not isinstance(entry.get("category"), str) or not entry["category"].strip():
+            fail(f"expense #{i} category must be a non-empty string")
+        # Same normalisation add_expense applies, so a hand-edited
+        # "Food" still counts against the "food" budget.
+        entry["category"] = entry["category"].strip().lower()
+        if "note" in entry and not isinstance(entry["note"], str):
+            fail(f"expense #{i} note must be a string")
+        entry.setdefault("note", "")
+    budgets = data.get("budgets", {})
+    if not isinstance(budgets, dict) or not all(
+        _is_number(v) and v > 0 for v in budgets.values()
+    ):
+        fail('"budgets" must map categories to positive numbers')
+    return data
+
+
+def load(path: str) -> dict:
+    if not os.path.exists(path):
+        return {"expenses": [], "budgets": {}}
+    with open(path, encoding="utf-8") as f:
+        try:
+            data = json.load(f)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"{path} is not valid JSON ({exc}); fix or move it aside, "
+                "refusing to overwrite it"
+            ) from exc
+    return _validate(data, path)
+
+
+def save(path: str, data: dict) -> None:
+    # Write beside the target and rename over it, so a crash mid-save
+    # cannot truncate the only copy of the data.
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
 
 
 def add_expense(data: dict, amount: float, category: str, note: str = "", when: str = "") -> dict:
@@ -139,7 +202,11 @@ def main(argv=None) -> int:
 
     args = parser.parse_args(argv)
     path = data_file()
-    data = load(path)
+    try:
+        data = load(path)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     if args.command == "add":
         try:
