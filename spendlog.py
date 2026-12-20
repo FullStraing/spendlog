@@ -42,18 +42,45 @@ def save(path: str, data: dict) -> None:
         f.write("\n")
 
 
+def _parse_date(value: str) -> date:
+    """Strict YYYY-MM-DD only.
+
+    date.fromisoformat also accepts basic (20261116) and week dates
+    (2026-W46-1); stored verbatim, those never match a YYYY-MM month
+    prefix, so the expense would silently vanish from month totals.
+    """
+    try:
+        parsed = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError("date must be YYYY-MM-DD") from None
+    if parsed.isoformat() != value:
+        raise ValueError("date must be YYYY-MM-DD")
+    return parsed
+
+
+def _parse_month(value: str) -> str:
+    """Strict YYYY-MM with a real month, returned unchanged.
+
+    A loose prefix like 2026-1 would match October-December but not
+    January, and 2026-13 would silently total $0 — both look like
+    real answers, so reject them instead.
+    """
+    try:
+        parsed = date.fromisoformat(f"{value}-01")
+    except (TypeError, ValueError):
+        raise ValueError("month must be YYYY-MM") from None
+    if f"{parsed.year:04d}-{parsed.month:02d}" != value:
+        raise ValueError("month must be YYYY-MM")
+    return value
+
+
 def add_expense(data: dict, amount: float, category: str, note: str = "", when: str = "") -> dict:
     if not math.isfinite(amount) or amount <= 0:
         raise ValueError("amount must be a positive number")
     if not category.strip():
         raise ValueError("category must not be empty")
-    if when:
-        try:
-            date.fromisoformat(when)
-        except ValueError:
-            raise ValueError("date must be YYYY-MM-DD") from None
     entry = {
-        "date": when or date.today().isoformat(),
+        "date": _parse_date(when).isoformat() if when else date.today().isoformat(),
         "amount": round(amount, 2),
         "category": category.strip().lower(),
         "note": note.strip(),
@@ -63,7 +90,8 @@ def add_expense(data: dict, amount: float, category: str, note: str = "", when: 
 
 
 def month_totals(data: dict, month: str) -> dict:
-    """Totals per category for YYYY-MM, plus the grand total under ''."""
+    """Totals per category for a YYYY-MM month."""
+    _parse_month(month)
     totals: dict[str, float] = {}
     for e in data.get("expenses", []):
         if e["date"].startswith(month):
@@ -126,12 +154,21 @@ def main(argv=None) -> int:
         if args.category:
             rows = [e for e in rows if e["category"] == args.category.strip().lower()]
         if args.month:
+            try:
+                _parse_month(args.month)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
             rows = [e for e in rows if e["date"].startswith(args.month)]
         for e in rows:
             print(f"{e['date']}  ${e['amount']:>8.2f}  [{e['category']:<12}] {e['note']}")
         print(f"{len(rows)} expense(s), total ${sum(e['amount'] for e in rows):.2f}")
     elif args.command == "month":
-        totals = month_totals(data, args.month)
+        try:
+            totals = month_totals(data, args.month)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         grand = 0.0
         for category in sorted(totals):
             print(f"{category:<15} ${totals[category]:>8.2f}")

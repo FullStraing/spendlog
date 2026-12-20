@@ -36,6 +36,14 @@ class TestAddExpense(unittest.TestCase):
                 spendlog.add_expense(self.data, bad, "food", "", "2026-11-16")
         self.assertEqual(self.data["expenses"], [])
 
+    def test_rejects_non_iso_date_formats_that_vanish_from_totals(self):
+        # fromisoformat accepts these, but stored verbatim they never
+        # match a YYYY-MM prefix, so month totals would miss the expense.
+        for bad_date in ("20261116", "2026-W46-1", "2026-11-16T00:00"):
+            with self.assertRaises(ValueError):
+                spendlog.add_expense(self.data, 5, "food", "", bad_date)
+        self.assertEqual(self.data["expenses"], [])
+
     def test_rejects_empty_category_and_bad_date(self):
         with self.assertRaises(ValueError):
             spendlog.add_expense(self.data, 5, "   ", "", "2026-11-16")
@@ -56,6 +64,13 @@ class TestMonthTotals(unittest.TestCase):
     def test_totals_only_that_month(self):
         self.assertEqual(spendlog.month_totals(self.data, "2026-11"),
                          {"coffee": 7.5, "food": 12.0})
+
+    def test_rejects_loose_or_impossible_months(self):
+        # "2026-1" as a prefix matches Oct-Dec but not January, and
+        # "2026-13" silently totals nothing; neither may look like data.
+        for bad_month in ("2026-1", "2026-13", "2026-00", "garbage", "2026-11-16", ""):
+            with self.assertRaises(ValueError):
+                spendlog.month_totals(self.data, bad_month)
 
     def test_empty_month(self):
         self.assertEqual(spendlog.month_totals(self.data, "2026-09"), {})
@@ -101,6 +116,17 @@ class TestCLI(unittest.TestCase):
                 data = spendlog.load(os.environ["SPENDLOG_FILE"])
                 self.assertEqual(len(data["expenses"]), 1)
                 self.assertEqual(data["budgets"]["coffee"], 30.0)
+            finally:
+                del os.environ["SPENDLOG_FILE"]
+
+    def test_month_and_list_reject_bad_month(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["SPENDLOG_FILE"] = os.path.join(tmp, "s.json")
+            try:
+                self.assertEqual(spendlog.main(["month", "2026-1"]), 2)
+                self.assertEqual(spendlog.main(["month", "2026-13"]), 2)
+                self.assertEqual(spendlog.main(["list", "--month", "2026-1"]), 2)
+                self.assertEqual(spendlog.main(["month", "2026-11"]), 0)
             finally:
                 del os.environ["SPENDLOG_FILE"]
 
